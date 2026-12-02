@@ -9,25 +9,25 @@ from urllib.parse import quote
 import requests
 
 
-IDENTIFIER = "die.schlechtesten.filme.aller.zeiten"
+IDENTIFIER = "schlefaz-die-schlechtesten-filme-aller-zeiten"
 METADATA_URL = f"https://archive.org/metadata/{IDENTIFIER}"
 DOWNLOAD_BASE_URL = f"https://archive.org/download/{IDENTIFIER}"
 
 OUTPUT_DIR = Path("./Plex_Media")
-CSV_LOG_PATH = OUTPUT_DIR / "downloaded_files.csv"
 SHOW_NAME = "SchleFaZ"
+CSV_LOG_PATH = OUTPUT_DIR / f"downloaded_files_{SHOW_NAME.lower()}.csv"
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm", ".mpg", ".mpeg"}
 SKIP_SUFFIXES = (".ia.mp4", ".thumbs.mp4")
 
-# Format-Priorität: 0 = mkv (höchste), 1 = mp4, 2 = beliebig sonst
+# Format-Prioritaet: 0 = mkv (hoechste), 1 = mp4, 2 = beliebig sonst
 FORMAT_PRIORITY = {
     ".mkv": 0,
     ".mp4": 1,
 }
 
 HEADERS = {
-    "User-Agent": "SchleFaZ-Plex-Downloader/1.3 (personal media organizer)"
+    "User-Agent": "SchleFaZ-Plex-Downloader/1.6 (personal media organizer)"
 }
 
 
@@ -76,9 +76,9 @@ def parse_episode_info(filename: str) -> tuple[int | None, int | None, str]:
 
 def build_dedup_key(season: int | None, episode: int | None, title: str) -> tuple:
     """
-    Erzeugt einen Schlüssel zum Erkennen doppelter Folgen derselben Episode.
+    Erzeugt einen Schluessel zum Erkennen doppelter Folgen derselben Episode.
     Bei bekannter Staffel + Episode wird (season, episode) genutzt,
-    sonst ein normalisierter Titel-Schlüssel.
+    sonst ein normalisierter Titel-Schluessel.
     """
     if season is not None and episode is not None:
         return ("ep", season, episode)
@@ -89,7 +89,7 @@ def build_dedup_key(season: int | None, episode: int | None, title: str) -> tupl
 
 
 def get_format_rank(filename: str) -> int:
-    """Gibt die Priorität des Videoformats zurück (0 = mkv, 1 = mp4, 2 = sonst)."""
+    """Gibt die Prioritaet des Videoformats zurueck (0 = mkv, 1 = mp4, 2 = sonst)."""
     ext = Path(filename).suffix.lower()
     return FORMAT_PRIORITY.get(ext, 2)
 
@@ -167,6 +167,62 @@ def append_to_csv(csv_path: Path, remote_name: str, dest_path: Path, size_bytes:
                 "size_readable": format_bytes(size_bytes).strip(),
             }
         )
+
+
+def scan_existing_disk_videos(search_dir: Path) -> dict[tuple, Path]:
+    """
+    Durchsucht bestehende Videodateien auf der Platte (ohne .part-Dateien)
+    und mappt erkannte dedup_keys auf den vorhandenen Dateipfad.
+    """
+    found_by_key: dict[tuple, Path] = {}
+    if not search_dir.exists():
+        return found_by_key
+
+    for path in search_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        if path.name.endswith(".part"):
+            continue
+        if path.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        if path.stat().st_size <= 0:
+            continue
+
+        season, episode, title = parse_episode_info(path.name)
+        key = build_dedup_key(season, episode, title)
+        found_by_key.setdefault(key, path)
+
+    return found_by_key
+
+
+def sync_existing_files_with_csv(
+    unique_videos: list[dict],
+    disk_videos: dict[tuple, Path],
+    completed_names: set[str],
+    completed_keys: set[tuple],
+    csv_path: Path,
+) -> int:
+    """
+    Gleicht bereits auf der Platte vorhandene Filme mit den Archive.org-Episoden
+    und der CSV ab. Fehlt ein bereits vorhandener Film in der CSV, wird er nachgetragen.
+    Gibt die Anzahl neu in die CSV eingetragener Dateien zurueck.
+    """
+    synced_count = 0
+    for vid in unique_videos:
+        key = vid["dedup_key"]
+        if key not in disk_videos:
+            continue
+        if vid["name"] in completed_names or key in completed_keys:
+            continue
+
+        existing_path = disk_videos[key]
+        size_bytes = existing_path.stat().st_size
+        append_to_csv(csv_path, vid["name"], existing_path, size_bytes)
+        completed_names.add(vid["name"])
+        completed_keys.add(key)
+        synced_count += 1
+
+    return synced_count
 
 
 def fetch_video_files() -> list[dict]:
@@ -367,6 +423,11 @@ def main():
     unique_videos, duplicates_removed = select_best_unique_videos(raw_videos)
     completed_names, completed_keys = load_completed_from_csv(CSV_LOG_PATH)
 
+    disk_videos = scan_existing_disk_videos(OUTPUT_DIR)
+    synced_count = sync_existing_files_with_csv(
+        unique_videos, disk_videos, completed_names, completed_keys, CSV_LOG_PATH
+    )
+
     missing_videos = [
         v
         for v in unique_videos
@@ -374,14 +435,16 @@ def main():
     ]
 
     total_size_gb = sum(v["size"] for v in missing_videos) / (1024**3)
+    print(f"Serie:                               {SHOW_NAME} ({IDENTIFIER})")
     print(f"Videodateien gesamt auf Archive.org: {len(raw_videos)}")
     print(f"Mehrfachversionen herausgefiltert:    {duplicates_removed}")
     print(f"Eindeutige Episoden/Filme:           {len(unique_videos)}")
-    print(f"Bereits laut CSV geladen:            {len(completed_names)} Eintraege ({CSV_LOG_PATH})")
+    print(f"Bereits auf Platte gefunden:         {len(disk_videos)} (davon neu in CSV eingetragen: {synced_count})")
+    print(f"Gesamt als erledigt in CSV:         {len(completed_names)} ({CSV_LOG_PATH})")
     print(f"Noch herunterzuladen:                {len(missing_videos)} Videos (ca. {total_size_gb:.2f} GB)\n")
 
     if not missing_videos:
-        print("Alle eindeutigen Videos wurden laut CSV bereits vollstaendig heruntergeladen.")
+        print("Alle eindeutigen Videos sind bereits vorhanden bzw. in der CSV protokolliert.")
         return
 
     for idx, vid in enumerate(missing_videos, start=1):
