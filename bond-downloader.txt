@@ -1,0 +1,17 @@
+bond downloader
+
+
+Externe Bibliothek:
+
+requests (für API-Abfragen und Video-Downloads)
+
+# Mit GUI starten
+python bond-downloader.py
+
+# Ohne GUI direkt im aktuellen Ordner herunterladen
+python bond-downloader.py --nogui
+
+# Ohne GUI in einen bestimmten Ordner laden und ohne Unterordner speichern
+python bond-downloader.py --nogui --dir "D:\Plex\Filme" --no-subfolder
+
+
